@@ -10,22 +10,29 @@ import fpdf
 from fpdf.fonts import FontFace
 
 class Window(QtWidgets.QWidget):
-    def __init__(self, stack, file_path=None):
+    def __init__(self, stack, file_path=None, tab_name=None):
         super().__init__()
         self.stack = stack
         self.excel_manager = ExcelManager.ExcelManager()
         self.deleteWindow = DeleteWindow.DeleteWindow(self.excel_manager, on_data_deleted=self.recarregar_tabela)
         self.updateWindow = UpdateWindow.UpdateWindow(self.excel_manager, on_data_updated=self.recarregar_tabela)
         self.file_path = file_path
+        self.tab_name = tab_name or (os.path.basename(file_path) if file_path else "Nova Aba")
         self.selected_row = None
         self.layout = QVBoxLayout()
         self.table = None
         self.error_label = None
-        
+
+        # Estado de ordenação por cabeçalho de coluna
+        self.df_original = None
+        self.coluna_ordenada = None
+        self.ordem_crescente = True
+
         if(self.excel_manager.load_excel(self.file_path)):  
             self.criar_tabela()
             self.atualizar_tabela()
-            
+            self._capturar_ordem_original()
+
             self.deleteWindow.set_table(self.table)
         else:
             self.error_label = QtWidgets.QLabel("Erro ao carregar o arquivo Excel.")
@@ -129,22 +136,6 @@ class Window(QtWidgets.QWidget):
                 }
             """)
         
-        btn_arquivo = QtWidgets.QPushButton("Abrir Arquivo")
-        btn_arquivo.setMaximumWidth(110)
-        btn_arquivo.clicked.connect(self.abrir_arquivo)
-        btn_arquivo.setStyleSheet("""
-                QPushButton {
-                    background-color: #7ad154;  
-                    color: white;
-                    border: none;
-                    padding: 10px 10px;
-                    border-radius: 5px;
-                }
-                QPushButton:hover {
-                    background-color: #82c963;
-                }
-            """)
-        
         buttons_layout = QtWidgets.QHBoxLayout()
         buttons_layout.addWidget(btn_Recarregar)
         buttons_layout.addWidget(btn_Adcionar)
@@ -152,7 +143,6 @@ class Window(QtWidgets.QWidget):
         buttons_layout.addWidget(btn_Excluir)
         buttons_layout.addWidget(btn_backup)
         buttons_layout.addWidget(btn_PDF)
-        buttons_layout.addWidget(btn_arquivo)
         
         self.layout.addLayout(buttons_layout, stretch=0)
         self.setLayout(self.layout)
@@ -196,6 +186,10 @@ class Window(QtWidgets.QWidget):
             QtWidgets.QHeaderView.Fixed
         )
 
+        header.sectionClicked.connect(
+            self.ordenar_por_cabecalho
+        )
+
         self.layout.insertWidget(0, self.table, stretch=1)
             
             
@@ -224,7 +218,9 @@ class Window(QtWidgets.QWidget):
         QtCore.QTimer.singleShot(
             0,
             self.ajustar_colunas
-        )         
+        )
+
+        self._capturar_ordem_original()
             
     
     def preencher_tabela(self):
@@ -287,6 +283,11 @@ class Window(QtWidgets.QWidget):
 
         if self.table is None:
             return
+        # Redefine a ordem original e limpa qualquer ordenação ativa
+        self.df_original = self.excel_manager.df.copy() if self.excel_manager.df is not None else None
+        self.coluna_ordenada = None
+        self.ordem_crescente = True
+
         self.table.setRowCount(0)
          
         self.table.setRowCount(len(self.excel_manager.df))
@@ -517,6 +518,62 @@ class Window(QtWidgets.QWidget):
             )
            
         
+    def _capturar_ordem_original(self):
+        """Grava a ordem atual dos registros como referência para desfazer a ordenação."""
+        if self.excel_manager.df is not None and self.df_original is None:
+            self.df_original = self.excel_manager.df.copy()
+
+    def _atualizar_indicador_ordenacao(self):
+        """Mostra uma seta (▲/▼) na coluna que está sendo usada para ordenar."""
+        if self.table is None or self.excel_manager.df is None:
+            return
+        columns = self.excel_manager.get_columns()
+        header = self.table.horizontalHeader()
+        for i in range(len(columns)):
+            texto = columns[i].replace(" ▲", "").replace(" ▼", "").strip()
+            if self.coluna_ordenada == texto:
+                texto += " ▲" if self.ordem_crescente else " ▼"
+            item = self.table.horizontalHeaderItem(i)
+            if item is None:
+                item = QtWidgets.QTableWidgetItem()
+                self.table.setHorizontalHeaderItem(i, item)
+            item.setText(texto)
+
+    def ordenar_por_cabecalho(self, index):
+        """Ordena as linhas ao clicar no cabeçalho de uma coluna.
+
+        Clicar na mesma coluna novamente volta à ordem inicial dos registros.
+        """
+        if self.excel_manager.df is None or self.excel_manager.df.empty:
+            return
+
+        columns = self.excel_manager.get_columns()
+        if index < 0 or index >= len(columns):
+            return
+
+        coluna = columns[index]
+
+        # Garante que temos a ordem original registrada
+        self._capturar_ordem_original()
+
+        if self.coluna_ordenada == coluna:
+            # Mesma coluna clicada novamente: desfaz a ordenação
+            self.excel_manager.df = self.df_original.copy()
+            self.coluna_ordenada = None
+            self.ordem_crescente = True
+        else:
+            # Nova coluna: ordena em ordem crescente
+            coluna_anterior = self.coluna_ordenada
+            self.coluna_ordenada = coluna
+            self.ordem_crescente = True
+            if not self.excel_manager.sort_data([coluna], ascending=True):
+                self.coluna_ordenada = coluna_anterior
+                return
+
+        self.preencher_tabela()
+        self.ajustar_colunas()
+        self._atualizar_indicador_ordenacao()
+
 #-----Funções relacionadas à seleção de linha-----    
     
     def voltar_para_celula(self, row, col, *_):
